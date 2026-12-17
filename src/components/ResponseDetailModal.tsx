@@ -1,6 +1,6 @@
 import React from 'react';
-import { X, User, BookOpen, Award, Target, Lightbulb, Search, AlertCircle, Printer } from 'lucide-react';
-import { Radar, RadarChart, PolarGrid, PolarAngleAxis, PolarRadiusAxis } from 'recharts';
+import { X, User, BookOpen, Award, Target, Lightbulb, Search, AlertCircle, Printer, type LucideIcon } from 'lucide-react';
+import { Radar, RadarChart, PolarGrid, PolarAngleAxis, PolarRadiusAxis, ResponsiveContainer } from 'recharts';
 import type { QuestionnaireData } from '../types';
 
 interface ResponseDetailModalProps {
@@ -13,7 +13,7 @@ interface ResponseDetailModalProps {
 interface TabButtonProps {
     id: 'profile' | 'skills' | 'career';
     label: string;
-    icon: any;
+    icon: LucideIcon;
     isActive: boolean;
     onClick: (id: 'profile' | 'skills' | 'career') => void;
 }
@@ -33,6 +33,31 @@ const TabButton: React.FC<TabButtonProps> = ({ id, label, icon: Icon, isActive, 
     </button>
 );
 
+interface SectionHeaderProps {
+    icon: LucideIcon;
+    title: string;
+}
+
+const SectionHeader: React.FC<SectionHeaderProps> = ({ icon: Icon, title }) => (
+    <div className="section-header-row bg-blue-50/50 p-2 rounded-lg border border-blue-100">
+        <Icon className="w-5 h-5 text-blue-600" />
+        <h3 className="font-semibold text-gray-800 ml-2">{title}</h3>
+    </div>
+);
+
+interface FieldProps {
+    label: string;
+    value: string;
+    fullWidth?: boolean;
+}
+
+const Field: React.FC<FieldProps> = ({ label, value, fullWidth = false }) => (
+    <div className={`modal-field ${fullWidth ? 'col-span-full' : ''}`}>
+        <p className="modal-label text-xs font-bold text-gray-500 uppercase tracking-wider mb-1">{label}</p>
+        <p className="modal-value text-gray-900 font-medium">{value || '-'}</p>
+    </div>
+);
+
 export const ResponseDetailModal: React.FC<ResponseDetailModalProps> = ({ isOpen, onClose, data, submissionDate }) => {
     const [activeTab, setActiveTab] = React.useState<'profile' | 'skills' | 'career'>('profile');
 
@@ -43,34 +68,48 @@ export const ResponseDetailModal: React.FC<ResponseDetailModalProps> = ({ isOpen
         }
     }, [isOpen]);
 
+    // Close modal on Escape key
+    React.useEffect(() => {
+        if (!isOpen) return;
+        const handleKeyDown = (e: KeyboardEvent) => {
+            if (e.key === 'Escape') {
+                onClose();
+            }
+        };
+        document.addEventListener('keydown', handleKeyDown);
+        return () => document.removeEventListener('keydown', handleKeyDown);
+    }, [isOpen, onClose]);
+
     if (!isOpen || !data) return null;
 
     const handlePrint = () => {
         window.print();
     };
 
-    const SectionHeader = ({ icon: Icon, title }: { icon: any, title: string }) => (
-        <div className="section-header-row bg-blue-50/50 p-2 rounded-lg border border-blue-100">
-            <Icon className="w-5 h-5 text-blue-600" />
-            <h3 className="font-semibold text-gray-800 ml-2">{title}</h3>
-        </div>
-    );
-
-    const Field = ({ label, value, fullWidth = false }: { label: string, value: string, fullWidth?: boolean }) => (
-        <div className={`modal-field ${fullWidth ? 'col-span-full' : ''}`}>
-            <p className="modal-label text-xs font-bold text-gray-500 uppercase tracking-wider mb-1">{label}</p>
-            <p className="modal-value text-gray-900 font-medium">{value || '-'}</p>
-        </div>
-    );
+    const skillsData = [
+        { subject: 'Technical', A: parseInt(data.skills?.technical || '0', 10), fullMark: 5 },
+        { subject: 'Problem Solving', A: parseInt(data.skills?.problemSolving || '0', 10), fullMark: 5 },
+        { subject: 'Communication', A: parseInt(data.skills?.communication || '0', 10), fullMark: 5 },
+        { subject: 'Teamwork', A: parseInt(data.skills?.teamwork || '0', 10), fullMark: 5 },
+        { subject: 'Digital Lit.', A: parseInt(data.skills?.digitalLiteracy || '0', 10), fullMark: 5 },
+        { subject: 'Project Mgmt', A: parseInt(data.skills?.projectManagement || '0', 10), fullMark: 5 },
+        { subject: 'Leadership', A: parseInt(data.skills?.leadership || '0', 10), fullMark: 5 },
+    ];
 
     return (
-        <div className="modal-overlay">
-            <div className="modal-content">
+        <div className="modal-overlay" onClick={onClose}>
+            <div
+                className="modal-content"
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="response-modal-title"
+                onClick={(e) => e.stopPropagation()}
+            >
                 {/* Header */}
                 <div className="modal-header no-print">
                     <div className="modal-header-top">
                         <div className="modal-title-group">
-                            <h2>Submission Details</h2>
+                            <h2 id="response-modal-title">Submission Details</h2>
                             <p>Submitted on {new Date(submissionDate).toLocaleString()}</p>
                         </div>
                         <div className="modal-header-actions">
@@ -79,10 +118,16 @@ export const ResponseDetailModal: React.FC<ResponseDetailModalProps> = ({ isOpen
                                 onClick={handlePrint}
                                 className="btn-icon btn-print"
                                 title="Print Submission"
+                                aria-label="Print submission"
                             >
                                 <Printer className="icon-sm" />
                             </button>
-                            <button onClick={onClose} className="btn-icon btn-close" type="button">
+                            <button
+                                onClick={onClose}
+                                className="btn-icon btn-close"
+                                type="button"
+                                aria-label="Close modal"
+                            >
                                 <X className="icon-sm" />
                             </button>
                         </div>
@@ -100,8 +145,14 @@ export const ResponseDetailModal: React.FC<ResponseDetailModalProps> = ({ isOpen
                 <div className="print-only p-8 border-b border-gray-200 mb-6">
                     <h1 className="text-2xl font-bold text-gray-900 mb-2">Graduate Insights</h1>
                     <div className="flex justify-between text-sm text-gray-600">
-                        <p>Student: <span className="font-semibold">{data.name}</span></p>
+                        <p>Student: <span className="font-semibold">{data.name || '-'}</span></p>
                         <p>Date: {new Date(submissionDate).toLocaleString()}</p>
+                    </div>
+                    <div className="modal-section-grid mt-4 text-sm text-gray-600">
+                        <p>Faculty: <span className="font-semibold">{data.faculty || '-'}</span></p>
+                        <p>Department: <span className="font-semibold">{data.department || '-'}</span></p>
+                        <p>Year: <span className="font-semibold">{data.currentYear ? `Year ${data.currentYear}` : '-'}</span></p>
+                        <p>GPA: <span className="font-semibold">{data.gpa || '-'}</span></p>
                     </div>
                 </div>
 
@@ -153,7 +204,9 @@ export const ResponseDetailModal: React.FC<ResponseDetailModalProps> = ({ isOpen
                                     <Field label="Mother's Occupation" value={data.motherOccupation} />
                                     <Field label="Family Business" value={data.familyBusiness} />
                                     {data.familyBusiness === 'Yes' && <Field label="Business Type" value={data.familyBusinessType} />}
+                                    <Field label="Family Self-Employed" value={data.familySelfEmployed} />
                                     <Field label="Financial Status" value={data.familyFinancialStability} />
+                                    <Field label="Financial Support" value={data.familyFinancialSupport} />
                                 </div>
                             </div>
                         </div>
@@ -166,21 +219,15 @@ export const ResponseDetailModal: React.FC<ResponseDetailModalProps> = ({ isOpen
                                 <div className="modal-radar-grid mt-4">
                                     <div className="radar-container bg-gray-50">
                                         <h4 className="font-semibold text-gray-800 mb-2 text-sm uppercase tracking-wide border-b border-gray-200 pb-2">Proficiency Radar</h4>
-                                        <div className="radar-chart-wrapper flex justify-center">
-                                            <RadarChart width={400} height={320} cx="50%" cy="50%" outerRadius="70%" data={[
-                                                { subject: 'Technical', A: parseInt(data.skills?.technical || '0'), fullMark: 5 },
-                                                { subject: 'Problem Solving', A: parseInt(data.skills?.problemSolving || '0'), fullMark: 5 },
-                                                { subject: 'Communication', A: parseInt(data.skills?.communication || '0'), fullMark: 5 },
-                                                { subject: 'Teamwork', A: parseInt(data.skills?.teamwork || '0'), fullMark: 5 },
-                                                { subject: 'Digital Lit.', A: parseInt(data.skills?.digitalLiteracy || '0'), fullMark: 5 },
-                                                { subject: 'Project Mgmt', A: parseInt(data.skills?.projectManagement || '0'), fullMark: 5 },
-                                                { subject: 'Leadership', A: parseInt(data.skills?.leadership || '0'), fullMark: 5 },
-                                            ]}>
-                                                <PolarGrid stroke="#e5e7eb" />
-                                                <PolarAngleAxis dataKey="subject" tick={{ fill: '#4b5563', fontSize: 11 }} />
-                                                <PolarRadiusAxis angle={30} domain={[0, 5]} tick={{ fill: '#9ca3af', fontSize: 10 }} />
-                                                <Radar name="Skills" dataKey="A" stroke="#3b82f6" fill="#60a5fa" fillOpacity={0.5} />
-                                            </RadarChart>
+                                        <div className="radar-chart-wrapper" style={{ width: '100%', minHeight: 300 }}>
+                                            <ResponsiveContainer width="100%" height={300}>
+                                                <RadarChart cx="50%" cy="50%" outerRadius="70%" data={skillsData}>
+                                                    <PolarGrid stroke="#e5e7eb" />
+                                                    <PolarAngleAxis dataKey="subject" tick={{ fill: '#4b5563', fontSize: 11 }} />
+                                                    <PolarRadiusAxis angle={30} domain={[0, 5]} tick={{ fill: '#9ca3af', fontSize: 10 }} />
+                                                    <Radar name="Skills" dataKey="A" stroke="#3b82f6" fill="#60a5fa" fillOpacity={0.5} />
+                                                </RadarChart>
+                                            </ResponsiveContainer>
                                         </div>
                                     </div>
                                     <div className="radar-stats-list">
@@ -257,8 +304,8 @@ export const ResponseDetailModal: React.FC<ResponseDetailModalProps> = ({ isOpen
                 </div>
 
                 {/* Footer */}
-                <div className="modal-footer print:hidden">
-                    <button onClick={onClose} className="btn btn-primary px-6">Close</button>
+                <div className="modal-footer no-print">
+                    <button type="button" onClick={onClose} className="btn btn-primary px-6">Close</button>
                 </div>
             </div>
         </div>

@@ -1,21 +1,36 @@
 import React, { useEffect, useState } from 'react';
 import { supabase } from '../lib/supabaseClient';
-import type { QuestionnaireData } from '../types';
-import { Download, RefreshCw, LogOut, Search, Trash2, ChevronLeft, ChevronRight, Star, ArrowUpDown } from 'lucide-react';
+import {
+    Download,
+    RefreshCw,
+    LogOut,
+    Search,
+    Trash2,
+    ChevronLeft,
+    ChevronRight,
+    Star,
+    ArrowUp,
+    ArrowDown,
+    ArrowUpDown,
+} from 'lucide-react';
 import { ResponseDetailModal } from './ResponseDetailModal';
 import { FacultyBarChart } from './charts/FacultyBarChart';
 import { CareerIntentionsPieChart } from './charts/CareerIntentionsPieChart';
 import { TimelineChart } from './charts/TimelineChart';
 import { CorrelationChart } from './charts/CorrelationChart';
 import { normalizeFaculty } from '../utils/facultyNormalizer';
+import {
+    buildSubmissionsCsv,
+    clampPage,
+    computeAverageGpa,
+    filterAndSortSubmissions,
+    safeParseJson,
+    type SortField,
+    type SortOrder,
+    type Submission,
+} from '../utils/adminHelpers';
 
-
-
-interface Submission {
-    id: number;
-    created_at: string;
-    data: QuestionnaireData;
-}
+const SUPABASE_PAGE_SIZE = 1000;
 
 export const AdminDashboard: React.FC = () => {
     const [submissions, setSubmissions] = useState<Submission[]>([]);
@@ -31,23 +46,35 @@ export const AdminDashboard: React.FC = () => {
         setError('');
 
         try {
-            // Fetch data from Supabase
-            const { data, error } = await supabase
-                .from('questionnaire_responses')
-                .select('*')
-                .order('created_at', { ascending: false });
+            const allSubmissions: Submission[] = [];
+            let from = 0;
 
-            if (error) throw error;
+            while (true) {
+                const { data, error: fetchError } = await supabase
+                    .from('questionnaire_responses')
+                    .select('*')
+                    .order('created_at', { ascending: false })
+                    .order('id', { ascending: false })
+                    .range(from, from + SUPABASE_PAGE_SIZE - 1);
 
-            // Parse the JSON data if it's stored as a string, or use directly if JSONB
-            // Assuming 'data' column in Supabase is JSONB or JSON
-            setSubmissions(data || []);
-        } catch (err: any) {
+                if (fetchError) throw fetchError;
+
+                const batch = (data as Submission[] | null) ?? [];
+                allSubmissions.push(...batch);
+
+                if (batch.length < SUPABASE_PAGE_SIZE) {
+                    break;
+                }
+                from += SUPABASE_PAGE_SIZE;
+            }
+
+            setSubmissions(allSubmissions);
+        } catch (err: unknown) {
             console.error('Error fetching submissions:', err);
             // Fallback for demo if Supabase isn't connected
             const localData = localStorage.getItem('questionnaire_submissions');
             if (localData) {
-                setSubmissions(JSON.parse(localData));
+                setSubmissions(safeParseJson<Submission[]>(localData, []));
             } else {
                 setError('Could not fetch data. Please ensure Supabase is connected.');
             }
@@ -65,14 +92,15 @@ export const AdminDashboard: React.FC = () => {
     const [facultyFilter, setFacultyFilter] = useState('');
     const [startDate, setStartDate] = useState('');
     const [endDate, setEndDate] = useState('');
-    const [sortField, setSortField] = useState<'date' | 'name' | 'gpa'>('date');
-    const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('desc');
+    const [flaggedOnly, setFlaggedOnly] = useState(false);
+    const [sortField, setSortField] = useState<SortField>('date');
+    const [sortOrder, setSortOrder] = useState<SortOrder>('desc');
     const [currentPage, setCurrentPage] = useState(1);
     const itemsPerPage = 10;
 
     const [flaggedIds, setFlaggedIds] = useState<number[]>(() => {
         const saved = localStorage.getItem('admin_flagged_submissions');
-        return saved ? JSON.parse(saved) : [];
+        return safeParseJson<number[]>(saved, []);
     });
 
     const toggleFlag = (id: number) => {
@@ -83,7 +111,7 @@ export const AdminDashboard: React.FC = () => {
         });
     };
 
-    const handleSort = (field: 'date' | 'name' | 'gpa') => {
+    const handleSort = (field: SortField) => {
         if (sortField === field) {
             setSortOrder(sortOrder === 'asc' ? 'desc' : 'asc');
         } else {
@@ -92,56 +120,62 @@ export const AdminDashboard: React.FC = () => {
         }
     };
 
+    const clearAllFilters = () => {
+        setStartDate('');
+        setEndDate('');
+        setFacultyFilter('');
+        setSearchTerm('');
+        setFlaggedOnly(false);
+        setCurrentPage(1);
+    };
+
+    const getAriaSort = (field: SortField): 'ascending' | 'descending' | 'none' => {
+        if (sortField !== field) return 'none';
+        return sortOrder === 'asc' ? 'ascending' : 'descending';
+    };
+
+    const renderSortIcon = (field: SortField) => {
+        if (sortField !== field) {
+            return <ArrowUpDown className="w-3 h-3 text-gray-400" aria-hidden="true" />;
+        }
+        return sortOrder === 'asc' ? (
+            <ArrowUp className="w-3 h-3 text-[var(--primary)]" aria-hidden="true" />
+        ) : (
+            <ArrowDown className="w-3 h-3 text-[var(--primary)]" aria-hidden="true" />
+        );
+    };
+
     // Extract unique canonical faculties for the dropdown filter
     const uniqueFaculties = Array.from(
-        new Set(submissions.map(s => normalizeFaculty(s.data.faculty, s.data.department)))
+        new Set(submissions.map(s => normalizeFaculty(s.data?.faculty, s.data?.department)))
     ).filter(Boolean).sort();
 
-    // Filter and Paginate
-    const filteredSubmissions = submissions
-        .filter(sub => {
-            const subDate = new Date(sub.created_at);
-            const isAfterStart = !startDate || subDate >= new Date(startDate);
-            
-            // For endDate, we need to include the entire day, so we adjust to midnight of the next day
-            let isBeforeEnd = true;
-            if (endDate) {
-                const end = new Date(endDate);
-                end.setDate(end.getDate() + 1); // include the end date day
-                isBeforeEnd = subDate < end;
-            }
+    // Filter, Sort, and Paginate
+    const filteredSubmissions = filterAndSortSubmissions(submissions, {
+        searchTerm,
+        facultyFilter,
+        startDate,
+        endDate,
+        flaggedOnly,
+        flaggedIds,
+        sortField,
+        sortOrder,
+    });
 
-            return (
-                isAfterStart &&
-                isBeforeEnd &&
-                (sub.data.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-                sub.data.department.toLowerCase().includes(searchTerm.toLowerCase())) &&
-                (facultyFilter === '' || normalizeFaculty(sub.data.faculty, sub.data.department) === facultyFilter)
-            );
-        })
-        .sort((a, b) => {
-            let valA: string | number, valB: string | number;
-            
-            if (sortField === 'name') {
-                valA = a.data.name.toLowerCase();
-                valB = b.data.name.toLowerCase();
-            } else if (sortField === 'gpa') {
-                valA = parseFloat(a.data.gpa) || 0;
-                valB = parseFloat(b.data.gpa) || 0;
-            } else {
-                valA = new Date(a.created_at).getTime();
-                valB = new Date(b.created_at).getTime();
-            }
-
-            if (valA < valB) return sortOrder === 'asc' ? -1 : 1;
-            if (valA > valB) return sortOrder === 'asc' ? 1 : -1;
-            return 0;
-        });
+    const hasActiveFilters = Boolean(startDate || endDate || facultyFilter || searchTerm || flaggedOnly);
+    const averageGpa = computeAverageGpa(filteredSubmissions);
+    const latestTimestamp = filteredSubmissions.reduce((max, sub) => {
+        const ts = new Date(sub.created_at).getTime();
+        return Number.isFinite(ts) && ts > max ? ts : max;
+    }, -Infinity);
+    const latestSubmissionDate =
+        latestTimestamp > -Infinity ? new Date(latestTimestamp).toLocaleDateString() : 'N/A';
 
     const totalPages = Math.ceil(filteredSubmissions.length / itemsPerPage);
+    const safeCurrentPage = clampPage(currentPage, filteredSubmissions.length, itemsPerPage);
     const paginatedSubmissions = filteredSubmissions.slice(
-        (currentPage - 1) * itemsPerPage,
-        currentPage * itemsPerPage
+        (safeCurrentPage - 1) * itemsPerPage,
+        safeCurrentPage * itemsPerPage
     );
 
     const handleDelete = async (id: number) => {
@@ -157,13 +191,13 @@ export const AdminDashboard: React.FC = () => {
 
             // Update local state
             setSubmissions(submissions.filter(sub => sub.id !== id));
-        } catch (err: any) {
+        } catch (err: unknown) {
             console.error('Error deleting submission:', err);
 
             // Fallback for local demo
             const localData = localStorage.getItem('questionnaire_submissions');
             if (localData) {
-                const parsed = JSON.parse(localData);
+                const parsed = safeParseJson<Submission[]>(localData, []);
                 const updated = parsed.filter((sub: Submission) => sub.id !== id);
                 localStorage.setItem('questionnaire_submissions', JSON.stringify(updated));
                 setSubmissions(updated);
@@ -174,105 +208,19 @@ export const AdminDashboard: React.FC = () => {
     };
 
     const exportToCSV = () => {
-        if (submissions.length === 0) return;
+        if (filteredSubmissions.length === 0) return;
 
-        // Flatten the data for CSV
-        const csvRows = [];
-
-        // Headers
-        const headers = [
-            'ID', 'Date Submitted',
-            'Student Name', 'Age', 'Gender', 'Faculty', 'Department', 'Degree Program', 'Year of Study', 'GPA',
-            'Father\'s Education', 'Mother\'s Education', 'Father\'s Occupation', 'Mother\'s Occupation', 'Family Business', 'Business Type', 'Self Employed (Family)', 'Financial Stability', 'Financial Support',
-            'Skill: Technical', 'Skill: Problem Solving', 'Skill: Communication', 'Skill: Teamwork', 'Skill: Digital Literacy', 'Skill: Project Management', 'Skill: Leadership',
-            'Internships Completed', 'Professional Certifications', 'Certification Details', 'Industry Trends Awareness',
-            'Primary Career Goal', 'Employer Preference', 'Expected Salary', 'Willingness to Relocate', 'Job Stability Importance',
-            'Entrepreneurial: Skills', 'Entrepreneurial: Opportunities', 'Entrepreneurial: Challenges', 'Entrepreneurial: Resources', 'Entrepreneurial: Risks',
-            'Career Services Usage', 'Professional Network', 'University Preparation',
-            'Primary Employment Barrier', 'Top Success Factor'
-        ];
-        csvRows.push(headers.map(h => `"${h}"`).join(','));
-
-        submissions.forEach(sub => {
-            const escapeCsv = (str: string | undefined | null) => {
-                if (str === null || str === undefined || str.trim() === '') return '"-"'; // Clean empty state
-                // Remove newlines and carriage returns to prevent row breaking in spreadsheet software
-                const singleLineStr = String(str).replace(/[\r\n]+/g, ' ').trim();
-                // Replace double quotes with two double quotes to escape them in CSV
-                const escapedString = singleLineStr.replace(/"/g, '""');
-                return `"${escapedString}"`;
-            };
-
-            const data = sub.data;
-            const row = [
-                sub.id,
-                escapeCsv(new Date(sub.created_at).toLocaleString()),
-                escapeCsv(data.name),
-                escapeCsv(data.age),
-                escapeCsv(data.gender),
-                escapeCsv(data.faculty),
-                escapeCsv(data.department),
-                escapeCsv(data.degreeProgram),
-                escapeCsv(data.currentYear),
-                escapeCsv(data.gpa),
-
-                escapeCsv(data.fatherEducation),
-                escapeCsv(data.motherEducation),
-                escapeCsv(data.fatherOccupation),
-                escapeCsv(data.motherOccupation),
-                escapeCsv(data.familyBusiness),
-                escapeCsv(data.familyBusinessType),
-                escapeCsv(data.familySelfEmployed),
-                escapeCsv(data.familyFinancialStability),
-                escapeCsv(data.familyFinancialSupport),
-
-                escapeCsv(data.skills?.technical),
-                escapeCsv(data.skills?.problemSolving),
-                escapeCsv(data.skills?.communication),
-                escapeCsv(data.skills?.teamwork),
-                escapeCsv(data.skills?.digitalLiteracy),
-                escapeCsv(data.skills?.projectManagement),
-                escapeCsv(data.skills?.leadership),
-
-                escapeCsv(data.internships),
-                escapeCsv(data.certifications),
-                escapeCsv(data.certificationsList),
-                escapeCsv(data.industryTrends),
-
-                // Merge "Other" fields into the primary column for a cleaner spreadsheet
-                escapeCsv(data.careerGoal === 'Other' ? data.careerGoalOther : data.careerGoal),
-                escapeCsv(data.employerPreference),
-                escapeCsv(data.salaryRange),
-                escapeCsv(data.relocation),
-                escapeCsv(data.jobStability),
-
-                escapeCsv(data.entrepreneurship?.skills),
-                escapeCsv(data.entrepreneurship?.opportunities),
-                escapeCsv(data.entrepreneurship?.challenges),
-                escapeCsv(data.entrepreneurship?.resources),
-                escapeCsv(data.entrepreneurship?.risks),
-
-                escapeCsv(data.careerServices),
-                escapeCsv(data.professionalNetwork),
-                escapeCsv(data.universityPreparation),
-
-                escapeCsv(data.employmentBarrier === 'Other' ? data.employmentBarrierOther : data.employmentBarrier),
-                escapeCsv(data.employmentFactor === 'Other' ? data.employmentFactorOther : data.employmentFactor)
-            ];
-            csvRows.push(row.join(','));
-        });
-
-        const csvContent = csvRows.join("\n");
+        const csvContent = buildSubmissionsCsv(filteredSubmissions);
         // Add UTF-8 BOM for Excel compatibility
-        const blob = new Blob(["\uFEFF" + csvContent], { type: 'text/csv;charset=utf-8;' });
+        const blob = new Blob(['\uFEFF' + csvContent], { type: 'text/csv;charset=utf-8;' });
         const url = URL.createObjectURL(blob);
-        
-        const link = document.createElement("a");
-        link.setAttribute("href", url);
-        link.setAttribute("download", "questionnaire_submissions.csv");
+
+        const link = document.createElement('a');
+        link.setAttribute('href', url);
+        link.setAttribute('download', 'questionnaire_submissions.csv');
         document.body.appendChild(link);
         link.click();
-        
+
         // Clean up
         document.body.removeChild(link);
         URL.revokeObjectURL(url);
@@ -304,21 +252,21 @@ export const AdminDashboard: React.FC = () => {
                     <div className="dashboard-stats-grid">
                         <div className="stat-card">
                             <p className="stat-label">Total Responses</p>
-                            <p className="stat-value">{submissions.length}</p>
+                            <p className="stat-value">{filteredSubmissions.length}</p>
+                            {filteredSubmissions.length !== submissions.length && (
+                                <span className="stat-meta">of {submissions.length} total</span>
+                            )}
                         </div>
                         <div className="stat-card">
                             <p className="stat-label">Latest Submission</p>
-                            <p className="stat-subtext">
-                                {submissions.length > 0 ? new Date(submissions[0].created_at).toLocaleDateString() : 'N/A'}
-                            </p>
+                            <p className="stat-subtext">{latestSubmissionDate}</p>
                         </div>
                         <div className="stat-card">
                             <p className="stat-label">Average GPA</p>
-                            <p className="stat-value-secondary">
-                                {submissions.length > 0
-                                    ? (submissions.reduce((acc, sub) => acc + (parseFloat(sub.data.gpa) || 0), 0) / submissions.length).toFixed(2)
-                                    : '0.00'}
-                            </p>
+                            <p className="stat-value-secondary">{averageGpa.average}</p>
+                            {averageGpa.validCount < filteredSubmissions.length && (
+                                <span className="stat-meta">n={averageGpa.validCount}</span>
+                            )}
                         </div>
                     </div>
 
@@ -410,7 +358,10 @@ export const AdminDashboard: React.FC = () => {
                                     type="date" 
                                     className="date-input"
                                     value={startDate}
-                                    onChange={(e) => setStartDate(e.target.value)}
+                                    onChange={(e) => {
+                                        setStartDate(e.target.value);
+                                        setCurrentPage(1);
+                                    }}
                                 />
                                 <div className="filter-divider"></div>
                                 <span className="filter-label">To</span>
@@ -418,7 +369,10 @@ export const AdminDashboard: React.FC = () => {
                                     type="date" 
                                     className="date-input"
                                     value={endDate}
-                                    onChange={(e) => setEndDate(e.target.value)}
+                                    onChange={(e) => {
+                                        setEndDate(e.target.value);
+                                        setCurrentPage(1);
+                                    }}
                                 />
                             </div>
 
@@ -436,16 +390,26 @@ export const AdminDashboard: React.FC = () => {
                                     <option key={fac} value={fac}>{fac}</option>
                                 ))}
                             </select>
+
+                            {/* Flagged-Only Toggle */}
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setFlaggedOnly((prev) => !prev);
+                                    setCurrentPage(1);
+                                }}
+                                className={`btn-flag-filter ${flaggedOnly ? 'active' : ''}`}
+                                aria-pressed={flaggedOnly}
+                            >
+                                <Star className="icon-sm" fill={flaggedOnly ? 'currentColor' : 'none'} />
+                                Flagged ({flaggedIds.length})
+                            </button>
                             
                             {/* Clear Button */}
-                            {(startDate || endDate || facultyFilter || searchTerm) && (
+                            {hasActiveFilters && (
                                 <button 
-                                    onClick={() => {
-                                        setStartDate('');
-                                        setEndDate('');
-                                        setFacultyFilter('');
-                                        setSearchTerm('');
-                                    }}
+                                    type="button"
+                                    onClick={clearAllFilters}
                                     className="btn-clear"
                                 >
                                     Clear All
@@ -463,32 +427,35 @@ export const AdminDashboard: React.FC = () => {
                             <thead>
                                 <tr>
                                     <th className="w-12 text-center">Fav</th>
-                                    <th 
-                                        className="cursor-pointer hover:bg-gray-100 transition-colors"
-                                        onClick={() => handleSort('date')}
-                                    >
-                                        <div className="flex items-center gap-1">
-                                            Date <ArrowUpDown className="w-3 h-3 text-gray-400" />
-                                        </div>
+                                    <th aria-sort={getAriaSort('date')}>
+                                        <button
+                                            type="button"
+                                            className="th-sort-btn"
+                                            onClick={() => handleSort('date')}
+                                        >
+                                            Date {renderSortIcon('date')}
+                                        </button>
                                     </th>
-                                    <th 
-                                        className="cursor-pointer hover:bg-gray-100 transition-colors"
-                                        onClick={() => handleSort('name')}
-                                    >
-                                        <div className="flex items-center gap-1">
-                                            Name <ArrowUpDown className="w-3 h-3 text-gray-400" />
-                                        </div>
+                                    <th aria-sort={getAriaSort('name')}>
+                                        <button
+                                            type="button"
+                                            className="th-sort-btn"
+                                            onClick={() => handleSort('name')}
+                                        >
+                                            Name {renderSortIcon('name')}
+                                        </button>
                                     </th>
                                     <th>Faculty</th>
                                     <th>Dept</th>
                                     <th>Program</th>
-                                    <th 
-                                        className="cursor-pointer hover:bg-gray-100 transition-colors"
-                                        onClick={() => handleSort('gpa')}
-                                    >
-                                        <div className="flex items-center gap-1">
-                                            GPA <ArrowUpDown className="w-3 h-3 text-gray-400" />
-                                        </div>
+                                    <th aria-sort={getAriaSort('gpa')}>
+                                        <button
+                                            type="button"
+                                            className="th-sort-btn"
+                                            onClick={() => handleSort('gpa')}
+                                        >
+                                            GPA {renderSortIcon('gpa')}
+                                        </button>
                                     </th>
                                     <th className="text-right">Actions</th>
                                 </tr>
@@ -496,10 +463,12 @@ export const AdminDashboard: React.FC = () => {
                             <tbody>
                                 {paginatedSubmissions.map((sub) => {
                                     const isFlagged = flaggedIds.includes(sub.id);
+                                    const gpaValue = parseFloat(sub.data?.gpa ?? '');
                                     return (
                                     <tr key={sub.id} className={`table-row-hover ${isFlagged ? 'row-flagged' : ''}`}>
                                         <td className="text-center">
                                             <button 
+                                                type="button"
                                                 onClick={() => toggleFlag(sub.id)}
                                                 className={`btn-flag ${isFlagged ? 'active' : ''}`}
                                                 title={isFlagged ? "Unflag" : "Flag this submission"}
@@ -511,23 +480,24 @@ export const AdminDashboard: React.FC = () => {
                                             {new Date(sub.created_at).toLocaleDateString()}
                                         </td>
                                         <td className="font-semibold text-gray-900">
-                                            {sub.data.name}
+                                            {sub.data?.name || '—'}
                                         </td>
-                                        <td>{sub.data.faculty}</td>
-                                        <td>{sub.data.department}</td>
-                                        <td>{sub.data.degreeProgram}</td>
+                                        <td>{sub.data?.faculty || '—'}</td>
+                                        <td>{sub.data?.department || '—'}</td>
+                                        <td>{sub.data?.degreeProgram || '—'}</td>
                                         <td>
-                                            <span className={`status-badge ${parseFloat(sub.data.gpa) >= 4.0 ? 'bg-green-100 text-green-800 border border-green-200' :
-                                                parseFloat(sub.data.gpa) >= 3.0 ? 'bg-blue-100 text-blue-800 border border-blue-200' :
-                                                    parseFloat(sub.data.gpa) >= 2.0 ? 'bg-orange-100 text-orange-800 border border-orange-200' :
+                                            <span className={`status-badge ${gpaValue >= 4.0 ? 'bg-green-100 text-green-800 border border-green-200' :
+                                                gpaValue >= 3.0 ? 'bg-blue-100 text-blue-800 border border-blue-200' :
+                                                    gpaValue >= 2.0 ? 'bg-orange-100 text-orange-800 border border-orange-200' :
                                                         'bg-gray-100 text-gray-800 border border-gray-200'
                                                 }`}>
-                                                {sub.data.gpa}
+                                                {sub.data?.gpa || '—'}
                                             </span>
                                         </td>
                                         <td>
                                             <div className="action-buttons justify-end">
                                                 <button
+                                                    type="button"
                                                     onClick={() => setSelectedSubmission(sub)}
                                                     className="btn-icon btn-view"
                                                     title="View Details"
@@ -535,6 +505,7 @@ export const AdminDashboard: React.FC = () => {
                                                     View
                                                 </button>
                                                 <button
+                                                    type="button"
                                                     onClick={() => handleDelete(sub.id)}
                                                     className="btn-icon btn-delete"
                                                     title="Delete"
@@ -548,8 +519,19 @@ export const AdminDashboard: React.FC = () => {
                                 })}
                                 {paginatedSubmissions.length === 0 && (
                                     <tr>
-                                        <td colSpan={7} className="text-center py-8 text-gray-500">
-                                            No results found matching "{searchTerm}"
+                                        <td colSpan={8} className="text-center py-8 text-gray-500">
+                                            <div className="flex flex-col items-center gap-3">
+                                                <span>No submissions match the current filters.</span>
+                                                {hasActiveFilters && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={clearAllFilters}
+                                                        className="btn-clear"
+                                                    >
+                                                        Clear Filters
+                                                    </button>
+                                                )}
+                                            </div>
                                         </td>
                                     </tr>
                                 )}
@@ -561,19 +543,21 @@ export const AdminDashboard: React.FC = () => {
                     {totalPages > 1 && (
                         <div className="pagination-container">
                             <span className="text-sm text-gray-600">
-                                Page {currentPage} of {totalPages}
+                                Page {safeCurrentPage} of {totalPages}
                             </span>
                             <div className="pagination-controls">
                                 <button
-                                    onClick={() => setCurrentPage(prev => Math.max(prev - 1, 1))}
-                                    disabled={currentPage === 1}
+                                    type="button"
+                                    onClick={() => setCurrentPage(Math.max(safeCurrentPage - 1, 1))}
+                                    disabled={safeCurrentPage === 1}
                                     className="btn-page"
                                 >
                                     <ChevronLeft className="icon-sm" />
                                 </button>
                                 <button
-                                    onClick={() => setCurrentPage(prev => Math.min(prev + 1, totalPages))}
-                                    disabled={currentPage === totalPages}
+                                    type="button"
+                                    onClick={() => setCurrentPage(Math.min(safeCurrentPage + 1, totalPages))}
+                                    disabled={safeCurrentPage === totalPages}
                                     className="btn-page"
                                 >
                                     <ChevronRight className="icon-sm" />
