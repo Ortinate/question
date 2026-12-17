@@ -7,6 +7,7 @@ import { FacultyBarChart } from './charts/FacultyBarChart';
 import { CareerIntentionsPieChart } from './charts/CareerIntentionsPieChart';
 import { TimelineChart } from './charts/TimelineChart';
 import { CorrelationChart } from './charts/CorrelationChart';
+import { normalizeFaculty } from '../utils/facultyNormalizer';
 
 
 
@@ -91,8 +92,10 @@ export const AdminDashboard: React.FC = () => {
         }
     };
 
-    // Extract unique faculties for the dropdown filter
-    const uniqueFaculties = Array.from(new Set(submissions.map(s => s.data.faculty))).filter(Boolean).sort();
+    // Extract unique canonical faculties for the dropdown filter
+    const uniqueFaculties = Array.from(
+        new Set(submissions.map(s => normalizeFaculty(s.data.faculty, s.data.department)))
+    ).filter(Boolean).sort();
 
     // Filter and Paginate
     const filteredSubmissions = submissions
@@ -113,7 +116,7 @@ export const AdminDashboard: React.FC = () => {
                 isBeforeEnd &&
                 (sub.data.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
                 sub.data.department.toLowerCase().includes(searchTerm.toLowerCase())) &&
-                (facultyFilter === '' || sub.data.faculty === facultyFilter)
+                (facultyFilter === '' || normalizeFaculty(sub.data.faculty, sub.data.department) === facultyFilter)
             );
         })
         .sort((a, b) => {
@@ -322,27 +325,39 @@ export const AdminDashboard: React.FC = () => {
                     {/* Charts Section */}
                     {submissions.length > 0 && (
                         <div className="chart-grid">
-                            <div className="chart-card col-span-full">
-                                <h3 className="chart-title">Submission Timeline</h3>
-                                <div className="chart-wrapper h-64">
+                            <div className="chart-card chart-card-full">
+                                <div className="chart-card-header">
+                                    <h3 className="chart-title">Submission Timeline</h3>
+                                    <p className="chart-subtitle">Daily response volume over time</p>
+                                </div>
+                                <div className="chart-body">
                                     <TimelineChart data={filteredSubmissions} />
                                 </div>
                             </div>
                             <div className="chart-card">
-                                <h3 className="chart-title">Responses by Faculty</h3>
-                                <div className="chart-wrapper">
+                                <div className="chart-card-header">
+                                    <h3 className="chart-title">Responses by Faculty</h3>
+                                    <p className="chart-subtitle">Grouped into canonical TTU faculties</p>
+                                </div>
+                                <div className="chart-body">
                                     <FacultyBarChart data={filteredSubmissions} />
                                 </div>
                             </div>
                             <div className="chart-card">
-                                <h3 className="chart-title">Career Intentions</h3>
-                                <div className="chart-wrapper">
+                                <div className="chart-card-header">
+                                    <h3 className="chart-title">Career Intentions</h3>
+                                    <p className="chart-subtitle">Post-graduation goal distribution</p>
+                                </div>
+                                <div className="chart-body">
                                     <CareerIntentionsPieChart data={filteredSubmissions} />
                                 </div>
                             </div>
-                            <div className="chart-card col-span-full">
-                                <h3 className="chart-title">Average GPA by Faculty (Correlation)</h3>
-                                <div className="chart-wrapper h-72">
+                            <div className="chart-card chart-card-full">
+                                <div className="chart-card-header">
+                                    <h3 className="chart-title">Average GPA by Faculty</h3>
+                                    <p className="chart-subtitle">Mean self-reported GPA (0–5 scale) with sample size and overall average</p>
+                                </div>
+                                <div className="chart-body">
                                     <CorrelationChart data={filteredSubmissions} />
                                 </div>
                             </div>
